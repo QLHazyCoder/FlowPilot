@@ -24,14 +24,6 @@
     "supportsPhoneSignup": true,
     "supportsPhoneVerificationSettings": true,
     "supportsPlusMode": false,
-    "supportsContributionMode": true,
-    "supportsAccountContribution": true,
-    "supportsOpenAiOAuthContribution": true,
-    "contributionAdapterIds": [
-      "openai-oauth",
-      "openai-codex-file",
-      "openai-sub2api-file"
-    ],
     "supportedTargetIds": [
       "cpa",
       "sub2api",
@@ -52,19 +44,6 @@
     "openai-step6"
   ],
   "targets": {
-    "cpa": {
-      "id": "cpa",
-      "label": "CPA 面板",
-      "defaultState": {
-        "vpsUrl": "",
-        "vpsPassword": "",
-        "localCpaStep9Mode": "submit"
-      },
-      "groups": [
-        "openai-phone",
-        "openai-target-cpa"
-      ]
-    },
     "sub2api": {
       "id": "sub2api",
       "label": "SUB2API",
@@ -83,6 +62,19 @@
       "groups": [
         "openai-phone",
         "openai-target-sub2api"
+      ]
+    },
+    "cpa": {
+      "id": "cpa",
+      "label": "CPA 面板",
+      "defaultState": {
+        "vpsUrl": "",
+        "vpsPassword": "",
+        "localCpaStep9Mode": "submit"
+      },
+      "groups": [
+        "openai-phone",
+        "openai-target-cpa"
       ]
     },
     "codex2api": {

@@ -260,12 +260,125 @@
       return null;
     }
 
+    async function inspectOpenAiAuthErrorState(tabId) {
+      const results = await chrome.scripting.executeScript({
+        target: { tabId, allFrames: true },
+        func: () => {
+          const pageText = [
+            document.documentElement?.innerText,
+            document.documentElement?.textContent,
+            document.body?.innerText,
+            document.body?.textContent,
+          ]
+            .filter(Boolean)
+            .join(' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+          return {
+            accountDeactivatedBlocked: /account_deactivated/i.test(pageText),
+            userAlreadyExistsBlocked: /user_already_exists/i.test(pageText),
+          };
+        },
+      });
+      const states = (Array.isArray(results) ? results : [])
+        .map((entry) => entry?.result)
+        .filter(Boolean);
+      if (!states.length) return null;
+      return {
+        accountDeactivatedBlocked: states.some((state) => state.accountDeactivatedBlocked),
+        userAlreadyExistsBlocked: states.some((state) => state.userAlreadyExistsBlocked),
+      };
+    }
+
+    async function inspectSignupVerificationStateViaContentScript() {
+      if (typeof sendToContentScript !== 'function') {
+        return null;
+      }
+      try {
+        const result = await sendToContentScript('openai-auth', {
+          type: 'GET_SIGNUP_VERIFICATION_STATE',
+          source: 'background',
+          payload: {},
+        }, {
+          responseTimeoutMs: 2500,
+        });
+        if (!result || result.error || result.ok === false) {
+          return null;
+        }
+        return result;
+      } catch (error) {
+        if (typeof isStopError === 'function' && isStopError(error)) {
+          throw error;
+        }
+        return null;
+      }
+    }
+
     async function confirmStep4PostSubmitState(tabId, options = {}) {
       const timeoutMs = Math.max(1000, Number(options.timeoutMs) || 8000);
       const pollIntervalMs = Math.max(100, Number(options.pollIntervalMs) || 250);
       const startedAt = Date.now();
       let lastUrl = '';
       let pendingRegistrationSuccessUrl = '';
+
+      const isOpenAiAuthUrl = (url) => {
+        try {
+          const host = String(new URL(String(url || '')).hostname || '').toLowerCase();
+          return ['auth.openai.com', 'auth0.openai.com', 'accounts.openai.com'].includes(host);
+        } catch {
+          return false;
+        }
+      };
+      const getSnapshotOutcome = (snapshot) => {
+        if (!snapshot || typeof snapshot !== 'object') {
+          return null;
+        }
+        switch (snapshot.state) {
+          case 'step5':
+            return {
+              success: true,
+              reason: 'signup_profile',
+              skipProfileStep: false,
+              url: snapshot.url || lastUrl,
+            };
+          case 'logged_in_home':
+            return {
+              success: true,
+              reason: 'logged_in_home',
+              skipProfileStep: true,
+              skipRegistrationWaitStep: true,
+              url: snapshot.url || lastUrl,
+            };
+          case 'registration_success_page':
+            return {
+              success: true,
+              reason: 'registration_success_page',
+              skipProfileStep: true,
+              skipProfileStepReason: 'registration_success_page',
+              url: snapshot.url || lastUrl,
+            };
+          case 'oauth_consent_page':
+            return {
+              success: true,
+              reason: 'oauth_consent_page',
+              skipProfileStep: false,
+              url: snapshot.url || lastUrl,
+            };
+          default:
+            return null;
+        }
+      };
+      const throwSnapshotTerminalError = (snapshot) => {
+        if (!snapshot || typeof snapshot !== 'object') {
+          return;
+        }
+        if (snapshot.accountDeactivatedBlocked) {
+          throw new Error('SIGNUP_ACCOUNT_DEACTIVATED::步骤 4：检测到 account_deactivated，当前邮箱对应账号已被删除或停用，本轮将直接终止并切换下一个邮箱。');
+        }
+        if (snapshot.userAlreadyExistsBlocked) {
+          throw new Error('SIGNUP_USER_ALREADY_EXISTS::步骤 4：检测到 user_already_exists，说明当前用户已存在，当前轮将直接停止。');
+        }
+      };
 
       while (Date.now() - startedAt < timeoutMs) {
         throwIfStopped();
@@ -274,6 +387,20 @@
           const currentUrl = String(tab?.url || '').trim();
           if (currentUrl) {
             lastUrl = currentUrl;
+          }
+
+          if (isOpenAiAuthUrl(currentUrl) || (!currentUrl && isOpenAiAuthUrl(lastUrl))) {
+            const contentState = await inspectSignupVerificationStateViaContentScript();
+            if (contentState) {
+              throwSnapshotTerminalError(contentState);
+              const contentOutcome = getSnapshotOutcome(contentState);
+              if (contentOutcome) {
+                return contentOutcome;
+              }
+            }
+
+            const errorState = await inspectOpenAiAuthErrorState(tabId);
+            throwSnapshotTerminalError(errorState);
           }
 
           if (isRegistrationCompletionChatgptUrl(currentUrl)) {
@@ -301,7 +428,10 @@
               url: currentUrl,
             };
           }
-        } catch {
+        } catch (error) {
+          if (/^SIGNUP_ACCOUNT_DEACTIVATED::|^SIGNUP_USER_ALREADY_EXISTS::/i.test(String(error?.message || error || ''))) {
+            throw error;
+          }
           // Keep polling until timeout; tab may be mid-navigation.
         }
 
@@ -1247,71 +1377,49 @@
       };
       let result;
       const shouldAvoidReplaySubmit = step === 8;
-      if (typeof sendToContentScriptResilient === 'function' && !shouldAvoidReplaySubmit) {
+
+      if (step === 4) {
         try {
-          result = await sendToContentScriptResilient('openai-auth', message, {
-            timeoutMs: Math.max(baseResponseTimeoutMs + 15000, 30000),
-            retryDelayMs: 700,
+          result = await sendToContentScript('openai-auth', message, {
             responseTimeoutMs: baseResponseTimeoutMs,
-            logMessage: '认证页正在切换，等待页面重新就绪后继续确认验证码提交结果...',
-            logStep: completionStep,
-            logStepKey: step === 4 ? 'fetch-signup-code' : 'fetch-login-code',
           });
         } catch (err) {
-          if (step === 4 && isRetryableVerificationTransportError(err)) {
-            const fallback = await confirmStep4PostSubmitState(signupTabId, {
-              timeoutMs: 9000,
-              pollIntervalMs: 300,
-            });
-            if (fallback.success) {
-              const fallbackLabel = fallback.reason === 'logged_in_home'
-                ? 'ChatGPT 已登录首页'
-                : (fallback.reason === 'registration_success_page' ? '注册成功等待页' : '注册资料页');
-              await addLog(`步骤 4：验证码提交后页面已切换到${fallbackLabel}，按提交成功继续。`, 'warn');
-              return {
-                success: true,
-                assumed: true,
-                transportRecovered: true,
-                skipProfileStep: Boolean(fallback.skipProfileStep),
-                skipRegistrationWaitStep: Boolean(fallback.skipRegistrationWaitStep),
-                ...(fallback.skipProfileStepReason ? { skipProfileStepReason: fallback.skipProfileStepReason } : {}),
-                url: fallback.url,
-              };
-            }
+          if (!isRetryableVerificationTransportError(err)) {
+            throw err;
           }
-          if (step === 8 && isRetryableVerificationTransportError(err)) {
-            const fallback = await detectStep8PostSubmitFallback({
-              step,
-              timeoutMs: 9000,
-              pollIntervalMs: 300,
-            });
-            if (fallback.success) {
-              if (fallback.addPhonePage) {
-                await addLog('验证码提交后通信中断，但页面已进入手机号验证页，按提交成功继续。', 'warn', {
-                  step: completionStep,
-                  stepKey: 'fetch-login-code',
-                });
-              } else {
-                await addLog('验证码提交后通信中断，但页面已进入 OAuth 授权页，按提交成功继续。', 'warn', {
-                  step: completionStep,
-                  stepKey: 'fetch-login-code',
-                });
-              }
-              return {
-                success: true,
-                assumed: true,
-                transportRecovered: true,
-                addPhonePage: Boolean(fallback.addPhonePage),
-                url: fallback.url || '',
-              };
-            }
-            if (fallback.restartStep7) {
-              const urlPart = fallback.url ? ` URL: ${fallback.url}` : '';
-              throw new Error(`STEP8_RESTART_STEP7::步骤 ${completionStep}：验证码提交后认证页进入登录超时报错页，请回到步骤 ${authLoginStep} 重新开始。${urlPart}`.trim());
-            }
+          await addLog('认证页正在切换，等待页面重新就绪后继续确认验证码提交结果...', 'warn', {
+            step: completionStep,
+            stepKey: 'fetch-signup-code',
+          });
+          const fallback = await confirmStep4PostSubmitState(signupTabId, {
+            timeoutMs: 30000,
+            pollIntervalMs: 300,
+          });
+          if (fallback?.success) {
+            const fallbackLabel = fallback.reason === 'logged_in_home'
+              ? 'ChatGPT 已登录首页'
+              : (fallback.reason === 'registration_success_page' ? '注册成功等待页' : '注册资料页');
+            await addLog(`步骤 4：验证码提交后页面已切换到${fallbackLabel}，按提交成功继续。`, 'warn');
+            return {
+              success: true,
+              transportRecovered: true,
+              skipProfileStep: Boolean(fallback.skipProfileStep),
+              skipRegistrationWaitStep: Boolean(fallback.skipRegistrationWaitStep),
+              ...(fallback.skipProfileStepReason ? { skipProfileStepReason: fallback.skipProfileStepReason } : {}),
+              url: fallback.url,
+            };
           }
-          throw err;
+          throw new Error(`STEP4_POST_SUBMIT_UNKNOWN_STATE::步骤 4：验证码提交后无法确认页面状态。URL: ${fallback?.url || ''}`);
         }
+      } else if (typeof sendToContentScriptResilient === 'function' && !shouldAvoidReplaySubmit) {
+        result = await sendToContentScriptResilient('openai-auth', message, {
+          timeoutMs: Math.max(baseResponseTimeoutMs + 15000, 30000),
+          retryDelayMs: 700,
+          responseTimeoutMs: baseResponseTimeoutMs,
+          logMessage: '认证页正在切换，等待页面重新就绪后继续确认验证码提交结果...',
+          logStep: completionStep,
+          logStepKey: step === 4 ? 'fetch-signup-code' : 'fetch-login-code',
+        });
       } else if (shouldAvoidReplaySubmit) {
         try {
           result = await sendToContentScript('openai-auth', message, {

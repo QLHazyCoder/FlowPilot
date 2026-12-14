@@ -1,14 +1,8 @@
 # FlowPilot
 
-`FlowPilot` 是一个 Chrome 侧边栏扩展，用来批量处理 ChatGPT / OpenAI 账号注册、授权和多目标账号交付流程。
+`FlowPilot` 是一个 Chrome 侧边栏扩展，用来处理 ChatGPT / OpenAI /Kiro / Grok 账号注册、授权和多目标账号交付流程。
 
-它的定位不是“单个按钮脚本”，而是把注册、验证码、OAuth、账号交付、自动重试和记录管理放进同一套可持续使用的工具里；Plus 底层流程暂存，但当前不提供用户入口。
-
-## 插件效果
-
-一百五十个号，一个 401：
-
-<div align="center">
+它的定位不是“单个按钮脚本”，而是把注册、验证码、OAuth、账号交付、自动重试和记录管理放进同一套可持续使用的工具里。
 
 # 交流群请进官网查看
 
@@ -44,7 +38,7 @@
 - OpenAI 来源支持按目标选择账号交付方式：`CPA` 支持 OAuth / ChatGPT Session，`SUB2API` 支持 OAuth / ChatGPT Session / Agent Identity，其他 OpenAI target 使用各自固定交付 route。
 - 支持 `Hotmail`、`2925`、`QQ Mail`、`163 Mail`、`163 VIP Mail`、`126 Mail`、`Inbucket`、`Cloud Mail`、`YYDS Mail`、`iCloud` 等收码方式。
 - 支持 `DuckDuckGo`、`Cloudflare`、`自定义邮箱池`、`自定义邮箱服务号池`、`Gmail / 2925 别名邮箱` 等注册邮箱生成方式。
-- 支持接码平台、手机号验证、自动重试、执行范围限制、IP 代理、贡献模式和账号记录面板。
+- 支持接码平台、手机号验证、自动重试、执行范围限制、IP 代理和账号记录面板。
 - 支持 `Stop`、暂停后继续、失败后重试，以及本地 helper 快照同步。
 
 ## 支持的来源
@@ -76,11 +70,7 @@
 - `CPA` 可选择 `OAuth` 或 `ChatGPT Session`；`SUB2API` 可选择 `OAuth`、`ChatGPT Session` 或 `Agent Identity`。
 - `Codex2API` 固定使用 `OAuth`；`webchat` 和 `ChatGPT2API` 固定使用 ChatGPT Session，因此不会显示多余的选择控件。
 - `Agent Identity` 会先完成 SUB2API 配置预检，再在内存中生成身份并导入；原始 ChatGPT access token、私钥和完整敏感载荷不会写入持久设置或日志。
-- 账号交付方式在 workflow 运行期间、设置锁定期间以及贡献模式下不可编辑；贡献模式固定使用 OAuth。
-
-## Plus 状态
-
-Plus 当前暂时不可用：侧边栏和启动入口均隐藏/关闭 Plus，旧配置也会被强制归一为关闭。PayPal、Hosted 和免支付底层实现仅作为后续恢复所需的 dormant 代码保留。
+- 账号交付方式在 workflow 运行期间和设置锁定期间不可编辑。
 
 ## 自动化能力
 
@@ -93,6 +83,7 @@ Plus 当前暂时不可用：侧边栏和启动入口均隐藏/关闭 Plus，旧
 
 - 支持网页邮箱轮询、API 邮箱轮询和本地 helper 读取三类模式。
 - 支持注册验证码、登录验证码与绑定邮箱验证码处理。
+- Cloudflare Temp Email 支持“邮件接收”和“注册邮箱”两种查信方式；注册邮箱模式优先使用 `original_recipient` 服务端筛选，同时保留旧部署的本地兼容筛选，默认每页读取 1 封邮件，最多分页查询 5 次。
 - `2925` 支持多账号池、自动登录、自动切号、24 小时冷却。
 - `Hotmail` 支持远程服务模式和本地 helper 模式。
 - `自定义邮箱池` 和 `自定义邮箱服务号池` 都可以和自动运行轮数联动。

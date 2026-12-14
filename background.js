@@ -10,7 +10,6 @@ importScripts(
   'flows/grok/workflow.js',
   'flows/index.js',
   'core/flow-kernel/flow-registry.js',
-  'shared/contribution-registry.js',
   'shared/i18n/catalog.js',
   'shared/i18n/runtime.js',
   'core/flow-kernel/settings-schema.js',
@@ -29,7 +28,6 @@ importScripts(
   'phone-sms/providers/registry.js',
   'background/phone-verification-flow.js',
   'background/account-run-history.js',
-  'background/contribution-oauth.js',
   'background/mail-2925-session.js',
   'background/paypal-account-store.js',
   'background/ip-proxy-provider-711proxy.js',
@@ -42,8 +40,6 @@ importScripts(
   'core/flow-kernel/runtime-state.js',
   'flows/kiro/background/state.js',
   'flows/grok/background/state.js',
-  'flows/kiro/background/credential-artifact.js',
-  'background/contribution/adapters/kiro-builder-id.js',
   'flows/kiro/background/register-runner.js',
   'flows/grok/background/register-runner.js',
   'flows/kiro/background/desktop-client.js',
@@ -445,13 +441,8 @@ const DEFAULT_CODEX2API_URL = 'http://localhost:8080/admin/accounts';
 const DEFAULT_SUB2API_GROUP_NAME = 'codex';
 const DEFAULT_SUB2API_PROXY_NAME = '';
 const DEFAULT_SUB2API_ACCOUNT_PRIORITY = 1;
-const CONTRIBUTION_SOURCE_CPA = 'cpa';
-const CONTRIBUTION_SOURCE_SUB2API = 'sub2api';
-const CONTRIBUTION_SUB2API_DEFAULT_GROUP_NAME = 'codex号池';
-const CONTRIBUTION_SUB2API_PLUS_GROUP_NAME = 'openai-plus';
 const DEFAULT_SUB2API_GROUP_NAMES = [
   DEFAULT_SUB2API_GROUP_NAME,
-  CONTRIBUTION_SUB2API_PLUS_GROUP_NAME,
 ];
 const DEFAULT_SUB2API_REDIRECT_URI = 'http://localhost:1455/auth/callback';
 const DEFAULT_IP_PROXY_SERVICE = '711proxy';
@@ -543,6 +534,7 @@ const DEFAULT_MAIL_2925_MODE = MAIL_2925_MODE_PROVIDE;
 const CLOUDFLARE_TEMP_EMAIL_LOOKUP_MODE_RECEIVE_MAILBOX = 'receive-mailbox';
 const CLOUDFLARE_TEMP_EMAIL_LOOKUP_MODE_REGISTRATION_EMAIL = 'registration-email';
 const DEFAULT_CLOUDFLARE_TEMP_EMAIL_LOOKUP_MODE = CLOUDFLARE_TEMP_EMAIL_LOOKUP_MODE_RECEIVE_MAILBOX;
+const MAX_CLOUDFLARE_TEMP_EMAIL_SCAN_PAGES = 5;
 const HOTMAIL_SERVICE_MODE_REMOTE = 'remote';
 const HOTMAIL_SERVICE_MODE_LOCAL = 'local';
 const DEFAULT_HOTMAIL_REMOTE_BASE_URL = '';
@@ -621,83 +613,8 @@ const ACCOUNT_RUN_HISTORY_STORAGE_KEY = 'accountRunHistory';
 const SIGNUP_METHOD_EMAIL = 'email';
 const SIGNUP_METHOD_PHONE = 'phone';
 const DEFAULT_SIGNUP_METHOD = SIGNUP_METHOD_EMAIL;
-const CONTRIBUTION_RUNTIME_DEFAULTS = self.MultiPageBackgroundContributionOAuth?.RUNTIME_DEFAULTS || {
-  accountContributionEnabled: false,
-  accountContributionExpected: false,
-  contributionAdapterId: '',
-  flowContributionRuntime: {},
-  contributionSource: CONTRIBUTION_SOURCE_SUB2API,
-  contributionTargetGroupName: CONTRIBUTION_SUB2API_DEFAULT_GROUP_NAME,
-  contributionNickname: '',
-  contributionQq: '',
-  contributionSessionId: '',
-  contributionAuthUrl: '',
-  contributionAuthState: '',
-  contributionCallbackUrl: '',
-  contributionStatus: '',
-  contributionStatusMessage: '',
-  contributionLastPollAt: 0,
-  contributionCallbackStatus: 'idle',
-  contributionCallbackMessage: '',
-  contributionAuthOpenedAt: 0,
-  contributionAuthTabId: 0,
-};
-const CONTRIBUTION_RUNTIME_KEYS = self.MultiPageBackgroundContributionOAuth?.RUNTIME_KEYS
-  || Object.keys(CONTRIBUTION_RUNTIME_DEFAULTS);
-
-function normalizeAccountContributionFlowId(value = '', fallback = DEFAULT_ACTIVE_FLOW_ID) {
-  return self.MultiPageFlowRegistry?.normalizeFlowId
-    ? self.MultiPageFlowRegistry.normalizeFlowId(value, fallback)
-    : (String(value || fallback || DEFAULT_ACTIVE_FLOW_ID).trim().toLowerCase() || DEFAULT_ACTIVE_FLOW_ID);
-}
-
-function normalizeAccountContributionAdapterId(flowId = DEFAULT_ACTIVE_FLOW_ID, adapterId = '') {
-  const normalizedFlowId = normalizeAccountContributionFlowId(flowId);
-  const contributionRegistry = self.MultiPageContributionRegistry || {};
-  if (typeof contributionRegistry.normalizeAdapterId === 'function') {
-    const normalizedAdapterId = contributionRegistry.normalizeAdapterId(adapterId);
-    if (normalizedAdapterId && contributionRegistry.hasContributionAdapter?.(normalizedFlowId, normalizedAdapterId)) {
-      return normalizedAdapterId;
-    }
-  }
-  if (typeof contributionRegistry.getDefaultContributionAdapterId === 'function') {
-    return contributionRegistry.getDefaultContributionAdapterId(normalizedFlowId) || '';
-  }
-  return normalizedFlowId === DEFAULT_ACTIVE_FLOW_ID ? 'openai-oauth' : '';
-}
-
-function assertAccountContributionAdapterAvailable(flowId = DEFAULT_ACTIVE_FLOW_ID, adapterId = '') {
-  const normalizedFlowId = normalizeAccountContributionFlowId(flowId);
-  const normalizedAdapterId = normalizeAccountContributionAdapterId(normalizedFlowId, adapterId);
-  const contributionRegistry = self.MultiPageContributionRegistry || {};
-  const hasAdapter = typeof contributionRegistry.hasContributionAdapter === 'function'
-    ? contributionRegistry.hasContributionAdapter(normalizedFlowId, normalizedAdapterId)
-    : (normalizedFlowId === DEFAULT_ACTIVE_FLOW_ID && normalizedAdapterId === 'openai-oauth');
-  if (!normalizedAdapterId || !hasAdapter) {
-    throw new Error('当前 flow 尚未接入账号贡献适配器。');
-  }
-  return normalizedAdapterId;
-}
-
-function buildFlowContributionRuntimePatch(currentRuntime = {}, flowId = DEFAULT_ACTIVE_FLOW_ID, adapterId = '', enabled = false) {
-  const normalizedFlowId = normalizeAccountContributionFlowId(flowId);
-  const normalizedAdapterId = normalizeAccountContributionAdapterId(normalizedFlowId, adapterId);
-  const current = currentRuntime && typeof currentRuntime === 'object' && !Array.isArray(currentRuntime)
-    ? currentRuntime
-    : {};
-  if (!enabled) {
-    return {};
-  }
-  return {
-    ...current,
-    [normalizedFlowId]: {
-      ...(current[normalizedFlowId] && typeof current[normalizedFlowId] === 'object' && !Array.isArray(current[normalizedFlowId])
-        ? current[normalizedFlowId]
-        : {}),
-      enabled: true,
-      adapterId: normalizedAdapterId,
-    },
-  };
+function isPlusModeState(state = {}) {
+  return false;
 }
 
 function isPlusModeState(state = {}) {
@@ -719,40 +636,6 @@ function normalizePlusPaymentMethod(value = '') {
     return paypalHostedValue;
   }
   return PLUS_PAYMENT_METHOD_PAYPAL;
-}
-
-function normalizeOpenAiContributionSource(value = '') {
-  const normalized = String(value || '').trim().toLowerCase();
-  return normalized === CONTRIBUTION_SOURCE_SUB2API
-    ? CONTRIBUTION_SOURCE_SUB2API
-    : CONTRIBUTION_SOURCE_CPA;
-}
-
-function resolveOpenAiContributionRoutingState(state = {}) {
-  const currentStatus = String(state?.contributionStatus || '').trim().toLowerCase();
-  const currentSource = normalizeOpenAiContributionSource(state?.contributionSource);
-  const hasActiveSession = Boolean(
-    String(state?.contributionSessionId || '').trim()
-    && currentStatus
-    && !['auto_approved', 'auto_rejected', 'expired', 'error'].includes(currentStatus)
-  );
-
-  if (hasActiveSession) {
-    return {
-      source: currentSource,
-      targetGroupName: currentSource === CONTRIBUTION_SOURCE_SUB2API
-        ? (String(state?.contributionTargetGroupName || '').trim() || CONTRIBUTION_SUB2API_DEFAULT_GROUP_NAME)
-        : '',
-    };
-  }
-
-  const source = CONTRIBUTION_SOURCE_SUB2API;
-  return {
-    source,
-    targetGroupName: isPlusModeState(state)
-      ? CONTRIBUTION_SUB2API_PLUS_GROUP_NAME
-      : (String(state?.contributionTargetGroupName || '').trim() || CONTRIBUTION_SUB2API_DEFAULT_GROUP_NAME),
-  };
 }
 
 function getSignupMethodForStepDefinitions(state = {}) {
@@ -1151,6 +1034,7 @@ const PERSISTED_SETTING_DEFAULTS = {
   emailGenerator: 'duck',
   duckDdgToken: '',
   customEmailPoolEntries: [],
+  customEmailPool: [],
   autoDeleteUsedIcloudAlias: false,
   icloudHostPreference: 'auto',
   icloudTargetMailboxType: 'icloud-inbox',
@@ -1301,7 +1185,6 @@ const DEFAULT_STATE = {
   currentNodeId: '',
   nodeStatuses: { ...DEFAULT_NODE_STATUSES },
   runtimeState: runtimeStateHelpers?.buildDefaultRuntimeState?.() || null,
-  ...CONTRIBUTION_RUNTIME_DEFAULTS,
   accounts: [], // 已生成账号记录：{ email, password, createdAt }。
   accountRunHistory: [], // 账号运行历史快照，实际持久化在 chrome.storage.local。
   manualAliasUsage: {},
@@ -1767,8 +1650,7 @@ function canUsePhoneSignup(state = {}) {
   const targetId = String(state?.targetId || 'cpa').trim().toLowerCase();
   return activeFlowId === 'openai'
     && !['webchat', 'chatgpt2api'].includes(targetId)
-    && !Boolean(state?.plusModeEnabled)
-    && !Boolean(state?.accountContributionEnabled);
+    && !Boolean(state?.plusModeEnabled);
 }
 
 function resolveSignupMethod(state = {}) {
@@ -2374,6 +2256,12 @@ function normalizeCustomEmailPoolEntryObjects(value = []) {
   return entries;
 }
 
+function normalizeCustomEmailPool(value = []) {
+  return normalizeCustomEmailPoolEntryObjects(value)
+    .filter((entry) => entry.enabled && !entry.used)
+    .map((entry) => entry.email);
+}
+
 function isCustomEmailPoolGenerator(stateOrValue = {}) {
   const generator = typeof stateOrValue === 'string'
     ? stateOrValue
@@ -2385,13 +2273,21 @@ function isCustomEmailPoolGenerator(stateOrValue = {}) {
 }
 
 function getCustomEmailPool(state = {}) {
-  return normalizeCustomEmailPoolEntryObjects(state?.customEmailPoolEntries)
+  const entries = normalizeCustomEmailPoolEntryObjects(state?.customEmailPoolEntries);
+  const resolvedEntries = entries.length > 0
+    ? entries
+    : normalizeCustomEmailPoolEntryObjects(state?.customEmailPool);
+  return resolvedEntries
     .filter((entry) => entry.enabled && !entry.used)
     .map((entry) => entry.email);
 }
 
 function getCustomEmailPoolEntries(state = {}) {
-  return normalizeCustomEmailPoolEntryObjects(state?.customEmailPoolEntries);
+  const entries = normalizeCustomEmailPoolEntryObjects(state?.customEmailPoolEntries);
+  if (entries.length > 0) {
+    return entries;
+  }
+  return normalizeCustomEmailPoolEntryObjects(state?.customEmailPool);
 }
 
 async function markCurrentCustomEmailPoolEntryUsed(state = {}, options = {}) {
@@ -2430,20 +2326,27 @@ async function markCurrentCustomEmailPoolEntryUsed(state = {}, options = {}) {
     return { updated: false };
   }
 
+  const nextLegacyPool = nextEntries
+    .filter((entry) => entry.enabled && !entry.used)
+    .map((entry) => entry.email);
   await setPersistentSettings({
     customEmailPoolEntries: nextEntries,
+    customEmailPool: nextLegacyPool,
   });
   await setState({
     customEmailPoolEntries: nextEntries,
+    customEmailPool: nextLegacyPool,
   });
   broadcastDataUpdate({
     customEmailPoolEntries: nextEntries,
+    customEmailPool: nextLegacyPool,
   });
   const logPrefix = String(options.logPrefix || '').trim() || '自定义邮箱池：流程成功后';
   await addLog(`${logPrefix}已将 ${currentEmail} 标记为已用。`, options.level || 'ok');
   return {
     updated: true,
     customEmailPoolEntries: nextEntries,
+    customEmailPool: nextLegacyPool,
   };
 }
 
@@ -2512,6 +2415,10 @@ function getCustomEmailPoolEmailForRun(state = {}, targetRun = 1) {
   const entries = getCustomEmailPool(state);
   const numericRun = Math.max(1, Math.floor(Number(targetRun) || 1));
   return entries[numericRun - 1] || '';
+}
+
+function getNextCustomEmailPoolEmail(state = {}) {
+  return getCustomEmailPool(state)[0] || '';
 }
 
 function normalizePanelMode(value = '') {
@@ -3172,6 +3079,8 @@ function normalizePersistentSettingValue(key, value) {
       return normalizeDuckDdgToken(value);
     case 'customEmailPoolEntries':
       return normalizeCustomEmailPoolEntryObjects(value);
+    case 'customEmailPool':
+      return normalizeCustomEmailPool(value);
     case 'autoDeleteUsedIcloudAlias':
     case 'accountRunHistoryTextEnabled':
     case 'cloudflareTempEmailUseRandomSubdomain':
@@ -3976,50 +3885,30 @@ async function initializeSessionStorageAccess() {
   }
 }
 
-async function migrateLegacyAccountContributionState() {
-  const legacyKeys = ['contributionMode', 'contributionModeExpected'];
-  const sessionKeys = [
-    ...legacyKeys,
-    'accountContributionEnabled',
-    'accountContributionExpected',
-    'contributionAdapterId',
-    'flowContributionRuntime',
-    'activeFlowId',
-    'flowId',
-  ];
-  const legacySessionState = await chrome.storage.session.get(sessionKeys).catch(() => ({}));
-  const updates = {};
-  const shouldEnable = legacySessionState.accountContributionEnabled === undefined
-    && legacySessionState.contributionMode === true;
-  if (shouldEnable) {
-    const flowId = normalizeAccountContributionFlowId(legacySessionState.activeFlowId || legacySessionState.flowId);
-    const adapterId = normalizeAccountContributionAdapterId(flowId, legacySessionState.contributionAdapterId);
-    updates.accountContributionEnabled = true;
-    updates.accountContributionExpected = legacySessionState.accountContributionExpected !== undefined
-      ? Boolean(legacySessionState.accountContributionExpected)
-      : Boolean(legacySessionState.contributionModeExpected);
-    updates.contributionAdapterId = adapterId;
-    updates.flowContributionRuntime = buildFlowContributionRuntimePatch(
-      legacySessionState.flowContributionRuntime,
-      flowId,
-      adapterId,
-      true
-    );
-  } else if (
-    legacySessionState.contributionMode !== undefined
-    && legacySessionState.accountContributionEnabled === undefined
-  ) {
-    updates.accountContributionEnabled = false;
-    updates.accountContributionExpected = false;
-  } else if (
-    legacySessionState.contributionModeExpected !== undefined
-    && legacySessionState.accountContributionExpected === undefined
-  ) {
-    updates.accountContributionExpected = Boolean(legacySessionState.contributionModeExpected);
-  }
-  if (Object.keys(updates).length > 0) {
-    await chrome.storage.session.set(updates);
-  }
+async function removeLegacyAccountContributionState() {
+  const legacyKeys = [
+  'contributionMode',
+  'contributionModeExpected',
+  'accountContributionEnabled',
+  'accountContributionExpected',
+  'contributionAdapterId',
+  'contributionSource',
+  'contributionTargetGroupName',
+  'contributionNickname',
+  'contributionQq',
+  'contributionSessionId',
+  'contributionAuthUrl',
+  'contributionAuthState',
+  'contributionCallbackUrl',
+  'contributionStatus',
+  'contributionStatusMessage',
+  'contributionLastPollAt',
+  'contributionCallbackStatus',
+  'contributionCallbackMessage',
+  'contributionAuthOpenedAt',
+  'contributionAuthTabId',
+  'flowContributionRuntime',
+];
   await Promise.all([
     chrome.storage.session.remove?.(legacyKeys),
     chrome.storage.local.remove?.(legacyKeys),
@@ -4223,7 +4112,6 @@ async function importSettingsBundle(configBundle) {
     || Object.prototype.hasOwnProperty.call(importedSettings, 'signupMethod')
     || Object.prototype.hasOwnProperty.call(importedSettings, 'targetId')
     || Object.prototype.hasOwnProperty.call(importedSettings, 'activeFlowId')
-    || Object.prototype.hasOwnProperty.call(importedSettings, 'accountContributionEnabled')
   ) {
     importedSettings.signupMethod = resolveSignupMethod({
       ...state,
@@ -4559,84 +4447,6 @@ async function setPasswordState(password) {
   broadcastDataUpdate({ password });
 }
 
-function buildAccountContributionState(enabled, persistedSettings = {}, currentState = {}, options = {}) {
-  const currentContributionState = {};
-  for (const key of CONTRIBUTION_RUNTIME_KEYS) {
-    currentContributionState[key] = currentState[key] !== undefined
-      ? currentState[key]
-      : CONTRIBUTION_RUNTIME_DEFAULTS[key];
-  }
-  if (enabled) {
-    const activeFlowId = normalizeAccountContributionFlowId(
-      options.flowId
-      || currentState.activeFlowId
-      || currentState.flowId
-      || persistedSettings.activeFlowId
-      || persistedSettings.flowId
-      || DEFAULT_ACTIVE_FLOW_ID
-    );
-    const adapterId = assertAccountContributionAdapterAvailable(
-      activeFlowId,
-      options.adapterId || currentState.contributionAdapterId
-    );
-    const routing = activeFlowId === DEFAULT_ACTIVE_FLOW_ID ? resolveOpenAiContributionRoutingState({
-      ...persistedSettings,
-      ...currentState,
-      ...currentContributionState,
-    }) : null;
-    return {
-      ...currentContributionState,
-      accountContributionEnabled: true,
-      accountContributionExpected: true,
-      contributionAdapterId: adapterId,
-      flowContributionRuntime: buildFlowContributionRuntimePatch(currentContributionState.flowContributionRuntime, activeFlowId, adapterId, true),
-      ...(routing ? {
-        contributionSource: routing.source,
-        contributionTargetGroupName: routing.targetGroupName,
-        targetId: routing.source,
-      } : {}),
-      customPassword: '',
-      accountRunHistoryTextEnabled: false,
-    };
-  }
-
-  return {
-    ...CONTRIBUTION_RUNTIME_DEFAULTS,
-    accountContributionEnabled: false,
-    accountContributionExpected: false,
-    contributionAdapterId: '',
-    flowContributionRuntime: {},
-    targetId: persistedSettings.targetId || DEFAULT_STATE.targetId,
-    customPassword: persistedSettings.customPassword || '',
-    accountRunHistoryTextEnabled: Boolean(persistedSettings.accountRunHistoryTextEnabled),
-  };
-}
-
-async function setAccountContributionMode(enabled, options = {}) {
-  const normalizedEnabled = Boolean(enabled);
-  const [persistedSettings, currentState] = await Promise.all([
-    getPersistedSettings(),
-    getState(),
-  ]);
-
-  const updates = buildAccountContributionState(normalizedEnabled, persistedSettings, currentState, options);
-
-  await setState(updates);
-  const nextState = await getState();
-  const contributionBroadcast = {};
-  for (const key of CONTRIBUTION_RUNTIME_KEYS) {
-    contributionBroadcast[key] = nextState[key];
-  }
-  broadcastDataUpdate({
-    ...contributionBroadcast,
-    targetId: nextState.targetId,
-    customPassword: nextState.customPassword,
-    accountRunHistoryTextEnabled: nextState.accountRunHistoryTextEnabled,
-    accountRunHistoryHelperBaseUrl: nextState.accountRunHistoryHelperBaseUrl,
-  });
-  return nextState;
-}
-
 function getLuckmailUsedPurchases(state = {}) {
   return normalizeLuckmailUsedPurchases(state?.luckmailUsedPurchases);
 }
@@ -4869,15 +4679,10 @@ async function resetState() {
       'yydsMailBaseUrl',
       'preferredIcloudHost',
       'automationWindowId',
-      ...CONTRIBUTION_RUNTIME_KEYS,
     ]),
     getPersistedSettings(),
     getPersistedAliasState(),
   ]);
-  const accountContributionState = buildAccountContributionState(Boolean(prev.accountContributionEnabled), persistedSettings, prev, {
-    adapterId: prev.contributionAdapterId,
-    flowId: prev.activeFlowId || prev.flowId,
-  });
   const reusablePhoneActivation = (
     prev.reusablePhoneActivation
     && typeof prev.reusablePhoneActivation === 'object'
@@ -4920,7 +4725,6 @@ async function resetState() {
     ...DEFAULT_STATE,
     ...persistedSettings,
     ...persistedAliasState,
-    ...accountContributionState,
     seenCodes: prev.seenCodes || [],
     seenInbucketMailIds: prev.seenInbucketMailIds || [],
     accounts: prev.accounts || [],
@@ -7038,6 +6842,26 @@ function summarizeCloudflareTempEmailMessagesForLog(messages) {
     .join(' || ');
 }
 
+function buildCloudflareTempEmailMailSearchParams(options = {}) {
+  const {
+    address = '',
+    originalRecipient = '',
+    limit,
+    offset,
+    useRegistrationLookup = false,
+  } = options;
+  const searchParams = {
+    limit: Number(limit) || CLOUDFLARE_TEMP_EMAIL_DEFAULT_PAGE_SIZE,
+    offset: Number(offset) || 0,
+    address: useRegistrationLookup ? '' : normalizeCloudflareTempEmailAddress(address),
+  };
+  const normalizedOriginalRecipient = normalizeCloudflareTempEmailReceiveMailbox(originalRecipient);
+  if (useRegistrationLookup && normalizedOriginalRecipient) {
+    searchParams.original_recipient = normalizedOriginalRecipient;
+  }
+  return searchParams;
+}
+
 async function deleteCloudflareTempEmailMail(config, mailId) {
   const normalizedMailId = String(mailId || '').trim();
   if (!normalizedMailId) return false;
@@ -7059,32 +6883,53 @@ async function listCloudflareTempEmailMessages(state, options = {}) {
   );
   const useRegistrationLookup = lookupMode === CLOUDFLARE_TEMP_EMAIL_LOOKUP_MODE_REGISTRATION_EMAIL
     && Boolean(originalRecipient);
-  const queryAddress = useRegistrationLookup ? '' : address;
-  const payload = await requestCloudflareTempEmailJson(config, '/admin/mails', {
-    method: 'GET',
-    searchParams: {
-      limit: Number(options.limit) || CLOUDFLARE_TEMP_EMAIL_DEFAULT_PAGE_SIZE,
-      offset: Number(options.offset) || 0,
-      address: queryAddress,
-    },
-  });
+  const allMessages = [];
+  const requestLimit = Number(options.limit) || CLOUDFLARE_TEMP_EMAIL_DEFAULT_PAGE_SIZE;
+  const maxPages = options.maxPages || MAX_CLOUDFLARE_TEMP_EMAIL_SCAN_PAGES;
+  let hasOriginalRecipient = false;
 
-  const normalizedMessages = normalizeCloudflareTempEmailMailApiMessages(payload);
-  const hasOriginalRecipient = normalizedMessages.some((message) => normalizeCloudflareTempEmailReceiveMailbox(message.originalRecipient));
-  const messages = normalizedMessages.filter((message) => {
-    if (useRegistrationLookup) {
-      return normalizeCloudflareTempEmailReceiveMailbox(message.originalRecipient) === originalRecipient;
+  for (let page = 0; page < maxPages; page += 1) {
+    const currentOffset = (Number(options.offset) || 0) + page * requestLimit;
+    const searchParams = buildCloudflareTempEmailMailSearchParams({
+      address,
+      originalRecipient,
+      limit: requestLimit,
+      offset: currentOffset,
+      useRegistrationLookup,
+    });
+    const payload = await requestCloudflareTempEmailJson(config, '/admin/mails', {
+      method: 'GET',
+      searchParams,
+    });
+    const normalizedMessages = normalizeCloudflareTempEmailMailApiMessages(payload);
+    if (normalizedMessages.length === 0) break;
+
+    if (!hasOriginalRecipient) {
+      hasOriginalRecipient = normalizedMessages.some((message) => (
+        normalizeCloudflareTempEmailReceiveMailbox(message.originalRecipient)
+      ));
     }
-    if (!address) return true;
-    return !message.address || normalizeCloudflareTempEmailAddress(message.address) === address;
-  });
+
+    const filteredMessages = normalizedMessages.filter((message) => {
+      if (useRegistrationLookup) {
+        return normalizeCloudflareTempEmailReceiveMailbox(message.originalRecipient) === originalRecipient;
+      }
+      if (!address) return true;
+      return !message.address || normalizeCloudflareTempEmailAddress(message.address) === address;
+    });
+    allMessages.push(...filteredMessages);
+
+    if (filteredMessages.length > 0 || normalizedMessages.length < requestLimit) {
+      break;
+    }
+  }
 
   return {
     config,
-    messages,
+    messages: allMessages,
     lookupMode,
     originalRecipient,
-    missingOriginalRecipient: useRegistrationLookup && normalizedMessages.length > 0 && !hasOriginalRecipient,
+    missingOriginalRecipient: useRegistrationLookup && allMessages.length === 0 && hasOriginalRecipient === false,
   };
 }
 
@@ -7127,7 +6972,7 @@ async function pollCloudflareTempEmailVerificationCode(step, state, pollPayload 
         offset: pollPayload.offset || 0,
       });
       if (useRegistrationLookup && missingOriginalRecipient) {
-        throw new Error('Cloudflare Temp Email 当前接口未返回 original_recipient，注册邮箱查信需要部署本扩展作者修改后的 Cloudflare Temp Email，或切回“邮件接收”。');
+        throw new Error('Cloudflare Temp Email 当前接口未返回 original_recipient；注册邮箱模式需要支持该字段的部署。旧部署可切换到“邮件接收”模式。');
       }
       const matchResult = pickVerificationMessageWithTimeFallback(messages, {
         afterTimestamp: pollPayload.filterAfterTimestamp || 0,
@@ -9642,6 +9487,14 @@ function isSignupUserAlreadyExistsFailure(error) {
   return /SIGNUP_USER_ALREADY_EXISTS::|user_already_exists/i.test(message);
 }
 
+function isSignupAccountDeactivatedFailure(error) {
+  if (typeof loggingStatus !== 'undefined' && loggingStatus?.isSignupAccountDeactivatedFailure) {
+    return loggingStatus.isSignupAccountDeactivatedFailure(error);
+  }
+  const message = getErrorMessage(error);
+  return /SIGNUP_ACCOUNT_DEACTIVATED::|account_deactivated/i.test(message);
+}
+
 function isKiroProxyFailure(error) {
   if (typeof loggingStatus !== 'undefined' && loggingStatus?.isKiroProxyFailure) {
     return loggingStatus.isKiroProxyFailure(error);
@@ -12138,18 +11991,6 @@ const accountRunHistoryHelpers = self.MultiPageBackgroundAccountRunHistory?.crea
   getState,
   normalizeAccountRunHistoryHelperBaseUrl,
 });
-const contributionOAuthManager = self.MultiPageBackgroundContributionOAuth?.createContributionOAuthManager({
-  addLog,
-  broadcastDataUpdate,
-  chrome,
-  closeLocalhostCallbackTabs,
-  createAutomationTab,
-  getState,
-  queryTabsInAutomationWindow,
-  setState,
-});
-contributionOAuthManager?.ensureCallbackListeners?.();
-
 async function broadcastAccountRunHistoryUpdate() {
   if (!accountRunHistoryHelpers?.getPersistedAccountRunHistory) {
     return [];
@@ -12384,9 +12225,11 @@ const autoRunController = self.MultiPageBackgroundAutoRunController?.createAutoR
   isKiroProxyFailure,
   isRestartCurrentAttemptError,
   isStep4Route405RecoveryLimitFailure,
+  isSignupAccountDeactivatedFailure,
   isSignupUserAlreadyExistsFailure,
   isStopError,
   launchAutoRunTimerPlan,
+  markCurrentCustomEmailPoolEntryUsed,
   normalizeAutoRunFallbackThreadIntervalMinutes,
   onAutoRunRoundSuccess: (payload = {}) => maybeSwitchIpProxyAfterAutoRunRoundSuccess(payload),
   persistAutoRunTimerPlan,
@@ -12515,14 +12358,9 @@ async function ensureAutoEmailReady(targetRun, totalRuns, attemptRuns) {
   }
 
   if (isCustomMailProvider(currentState) || isCustomEmailPoolGenerator(currentState)) {
-    const queuedEmail = getCustomEmailPoolEmailForRun(currentState, targetRun);
+    const queuedEmail = getNextCustomEmailPoolEmail(currentState);
     if (!queuedEmail) {
-      const poolSize = getCustomEmailPool(currentState).length;
-      throw new Error(
-        poolSize > 0
-          ? `自定义邮箱池第 ${targetRun} 个邮箱不存在，请检查邮箱池数量是否与自动轮数一致。`
-          : '自定义邮箱池为空，请先至少填写 1 个邮箱。'
-      );
+      throw new Error('自定义邮箱池当前没有可用的未用邮箱，请检查邮箱池配置。');
     }
     await setEmailState(queuedEmail);
     await addLog(`=== 目标 ${targetRun}/${totalRuns} 轮：自定义邮箱池已就绪：${queuedEmail}（第 ${attemptRuns} 次尝试）===`, 'ok');
@@ -12660,14 +12498,9 @@ async function ensureAutoEmailReady(targetRun, totalRuns, attemptRuns) {
   }
 
   if (isCustomMailProvider(currentState) || isCustomEmailPoolGenerator(currentState)) {
-    const queuedEmail = getCustomEmailPoolEmailForRun(currentState, targetRun);
+    const queuedEmail = getNextCustomEmailPoolEmail(currentState);
     if (!queuedEmail) {
-      const poolSize = getCustomEmailPool(currentState).length;
-      throw new Error(
-        poolSize > 0
-          ? `自定义邮箱池第 ${targetRun} 个邮箱不存在，请检查邮箱池数量是否与自动轮数一致。`
-          : '自定义邮箱池为空，请先至少填写 1 个邮箱。'
-      );
+      throw new Error('自定义邮箱池当前没有可用的未用邮箱，请检查邮箱池配置。');
     }
     await setEmailState(queuedEmail);
     await addLog(`=== 目标 ${targetRun}/${totalRuns} 轮：自定义邮箱池已就绪：${queuedEmail}（第 ${attemptRuns} 次尝试）===`, 'ok');
@@ -13120,7 +12953,7 @@ async function runAutoSequenceFromNodeGraph(startNodeId, context = {}) {
       }
 
       if (nodeId === 'fetch-signup-code') {
-        if (isSignupUserAlreadyExistsFailure(err)) {
+        if (isSignupAccountDeactivatedFailure(err) || isSignupUserAlreadyExistsFailure(err)) {
           throw err;
         }
         if (isMail2925ThreadTerminatedError(err)) {
@@ -13609,6 +13442,8 @@ const step4Executor = self.MultiPageBackgroundStep4?.createStep4Executor({
   sendToContentScript,
   sendToContentScriptResilient,
   isRetryableContentScriptTransportError,
+  isSignupAccountDeactivatedFailure,
+  markCurrentRegistrationAccountUsed,
   shouldUseCustomRegistrationEmail,
   shouldUseCustomMailHelper,
   STANDARD_MAIL_VERIFICATION_RESEND_INTERVAL_MS,
@@ -13848,32 +13683,6 @@ const grokRegisterRunner = self.MultiPageBackgroundGrokRegisterRunner?.createGro
   GROK_REGISTER_INJECT_FILES,
   markCurrentRegistrationAccountUsed,
 });
-const kiroBuilderIdContributionAdapter = self.MultiPageBackgroundKiroBuilderIdContributionAdapter?.createKiroBuilderIdContributionAdapter?.({
-  addLog,
-  fetchImpl: typeof fetch === 'function' ? fetch.bind(globalThis) : null,
-  getState,
-  setState,
-});
-async function maybeSubmitFlowContribution(state = {}, options = {}) {
-  const currentState = state && typeof state === 'object' && !Array.isArray(state) && Object.keys(state).length
-    ? state
-    : await getState();
-  const activeFlowId = normalizeAccountContributionFlowId(currentState.activeFlowId || currentState.flowId);
-  const adapterId = normalizeAccountContributionAdapterId(activeFlowId, currentState.contributionAdapterId);
-  if (!currentState.accountContributionEnabled) {
-    return { ok: true, skipped: true, reason: 'account_contribution_disabled' };
-  }
-  if (activeFlowId === 'kiro' && adapterId === 'kiro-builder-id') {
-    if (!kiroBuilderIdContributionAdapter?.maybeSubmitFlowContribution) {
-      return { ok: false, skipped: true, reason: 'kiro_builder_id_adapter_missing' };
-    }
-    return kiroBuilderIdContributionAdapter.maybeSubmitFlowContribution({
-      ...currentState,
-      contributionAdapterId: adapterId,
-    }, options);
-  }
-  return { ok: true, skipped: true, reason: 'adapter_not_handled_by_flow_submission' };
-}
 const kiroDesktopAuthorizeRunner = self.MultiPageBackgroundKiroDesktopAuthorizeRunner?.createKiroDesktopAuthorizeRunner({
   addLog,
   chrome,
@@ -13884,7 +13693,6 @@ const kiroDesktopAuthorizeRunner = self.MultiPageBackgroundKiroDesktopAuthorizeR
   getState,
   isTabAlive,
   KIRO_REGISTER_INJECT_FILES,
-  maybeSubmitFlowContribution,
   pollFlowVerificationCode: flowMailPollingService?.pollFlowVerificationCode,
   registerTab,
   reuseOrCreateTab,
@@ -13900,7 +13708,6 @@ const kiroPublisher = self.MultiPageBackgroundKiroPublisherKiroRs?.createKiroRsP
   completeNodeFromBackground,
   fetchImpl: typeof fetch === 'function' ? fetch.bind(globalThis) : null,
   getState,
-  maybeSubmitFlowContribution,
   setState,
 });
 const grokWebchat2ApiPublisher = self.MultiPageBackgroundGrokPublisherWebchat2Api?.createGrokWebchat2ApiPublisher({
@@ -14206,7 +14013,6 @@ const messageRouter = self.MultiPageBackgroundMessageRouter?.createMessageRouter
   setCurrentPayPalAccount,
   setCurrentHotmailAccount,
   setCurrentMail2925Account,
-  setAccountContributionMode,
   setEmailState,
   setEmailStateSilently,
   persistRegistrationEmailState,
@@ -14223,10 +14029,7 @@ const messageRouter = self.MultiPageBackgroundMessageRouter?.createMessageRouter
   setNodeStatus,
   skipAutoRunCountdown,
   skipNode,
-  startFlowContribution: (...args) => contributionOAuthManager?.startFlowContribution?.(...args),
   startAutoRunLoop,
-  pollContributionStatus: (...args) => contributionOAuthManager?.pollContributionStatus?.(...args),
-  submitFlowContribution: (...args) => contributionOAuthManager?.submitContributionCallback?.(...args),
   syncHotmailAccounts,
   syncPayPalAccounts,
   deleteMail2925Account,
@@ -14531,27 +14334,7 @@ async function executeStep5(state) {
 
 async function refreshOAuthUrlBeforeStep6(state, options = {}) {
   const visibleStep = Number(options.visibleStep) || Number(state?.visibleStep) || 7;
-  if (state?.accountContributionExpected && !state?.accountContributionEnabled) {
-    throw new Error(`步骤 ${visibleStep}：当前自动流程预期使用账号贡献，但运行态 accountContributionEnabled 已丢失，已阻止回退到普通 CPA / SUB2API / Codex2API 链路。请重新进入账号贡献后再点击自动。`);
-  }
-  if (state?.accountContributionEnabled && contributionOAuthManager?.startFlowContribution) {
-    await addLog('账号贡献已开启，走公开贡献接口，正在申请 OAuth 登录地址...', 'info', {
-      step: visibleStep,
-      stepKey: 'oauth-login',
-    });
-    const contributionState = await contributionOAuthManager.startFlowContribution({
-      nickname: state.contributionNickname || '',
-      openAuthTab: false,
-      stateOverride: state,
-    });
-    const oauthUrl = String(contributionState?.contributionAuthUrl || '').trim();
-    if (!oauthUrl) {
-      throw new Error('贡献模式未返回可用的登录地址，请稍后重试。');
-    }
-    await handleStepData(1, { oauthUrl });
-    return oauthUrl;
-  }
-  await addLog(`账号贡献未开启，走普通 CPA / SUB2API / Codex2API 链路（当前面板：${getPanelModeLabel(state)}），正在刷新 OAuth 登录地址...`, 'info', {
+  await addLog(`走普通 CPA / SUB2API / Codex2API 链路（当前面板：${getPanelModeLabel(state)}），正在刷新 OAuth 登录地址...`, 'info', {
     step: visibleStep,
     stepKey: 'oauth-login',
   });
@@ -16036,98 +15819,7 @@ async function executeStep9(state) {
   return step9Executor.executeStep9(state);
 }
 
-// ============================================================
-// Step 10: 平台回调验证
-// ============================================================
-
-async function executeContributionStep10(state) {
-  const platformVerifyStep = typeof getStepIdByKeyForState === 'function'
-    ? (getStepIdByKeyForState('platform-verify', state) || 10)
-    : 10;
-  const confirmOauthStep = typeof getStepIdByKeyForState === 'function'
-    ? (getStepIdByKeyForState('confirm-oauth', state) || 9)
-    : 9;
-  const authLoginStep = typeof getStepIdByKeyForState === 'function'
-    ? (getStepIdByKeyForState('oauth-login', state) || 7)
-    : 7;
-  if (state.localhostUrl && !isLocalhostOAuthCallbackUrl(state.localhostUrl)) {
-    throw new Error(`步骤 ${confirmOauthStep} 捕获到的 localhost OAuth 回调地址无效，请重新执行步骤 ${confirmOauthStep}。`);
-  }
-  if (!state.localhostUrl) {
-    throw new Error(`缺少 localhost 回调地址，请先完成步骤 ${confirmOauthStep}。`);
-  }
-  if (!state.contributionSessionId) {
-    throw new Error(`缺少贡献会话信息，请重新从步骤 ${authLoginStep} 开始。`);
-  }
-  if (!contributionOAuthManager?.pollContributionStatus) {
-    throw new Error(`贡献 OAuth 流程尚未接入，无法完成贡献模式的步骤 ${platformVerifyStep}。`);
-  }
-
-  await addLog('贡献模式正在提交回调并等待最终结果...', 'info', {
-    step: platformVerifyStep,
-    stepKey: 'platform-verify',
-  });
-
-  let latestState = await getState();
-  const callbackUrl = latestState.localhostUrl || state.localhostUrl;
-
-  if (!latestState.contributionCallbackUrl && contributionOAuthManager?.handleCapturedCallback) {
-    latestState = await contributionOAuthManager.handleCapturedCallback(callbackUrl, {
-      source: 'step10',
-    });
-  } else {
-    latestState = await contributionOAuthManager.pollContributionStatus({
-      reason: 'step10_initial',
-      stateOverride: latestState,
-    });
-  }
-
-  const timeoutMs = typeof getOAuthFlowStepTimeoutMs === 'function'
-    ? await getOAuthFlowStepTimeoutMs(120000, {
-      step: platformVerifyStep,
-      actionLabel: '贡献流程最终结果',
-    })
-    : 120000;
-  const startedAt = Date.now();
-
-  while (Date.now() - startedAt < timeoutMs) {
-    const status = String(latestState.contributionStatus || '').trim().toLowerCase();
-    if (contributionOAuthManager?.isContributionFinalStatus?.(status)) {
-      if (status === 'auto_approved') {
-        await addLog(`贡献流程已结束，最终状态：${latestState.contributionStatusMessage || status}`, 'ok', {
-          step: platformVerifyStep,
-          stepKey: 'platform-verify',
-        });
-        await completeNodeFromBackground(state?.nodeId || 'platform-verify', {
-          contributionStatus: status,
-          contributionStatusMessage: latestState.contributionStatusMessage || '',
-          localhostUrl: callbackUrl,
-        });
-        return;
-      }
-      throw new Error(latestState.contributionStatusMessage || '贡献流程失败。');
-    }
-
-    await sleepWithStop(2500);
-    latestState = await contributionOAuthManager.pollContributionStatus({
-      reason: 'step10_wait_final',
-      stateOverride: latestState,
-    });
-  }
-
-  throw new Error(`步骤 ${platformVerifyStep}：等待贡献流程最终结果超时。`);
-}
-
 async function executeStep10(state) {
-  const platformVerifyStep = typeof getStepIdByKeyForState === 'function'
-    ? (getStepIdByKeyForState('platform-verify', state || {}) || 10)
-    : 10;
-  if (state?.accountContributionExpected && !state?.accountContributionEnabled) {
-    throw new Error(`步骤 ${platformVerifyStep}：当前自动流程预期使用账号贡献，但运行态 accountContributionEnabled 已丢失，已阻止回退到普通 CPA / SUB2API / Codex2API 提交。请重新进入账号贡献后再点击自动。`);
-  }
-  if (state?.accountContributionEnabled) {
-    return executeContributionStep10(state);
-  }
   return step10Executor.executeStep10(state);
 }
 
@@ -16152,8 +15844,8 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 });
 
 chrome.runtime.onStartup.addListener(() => {
-  migrateLegacyAccountContributionState().catch((err) => {
-    console.error(LOG_PREFIX, 'Failed to migrate legacy account contribution state on startup:', err);
+  removeLegacyAccountContributionState().catch((err) => {
+    console.error(LOG_PREFIX, 'Failed to remove legacy account contribution state on startup:', err);
   });
   restoreAutoRunTimerIfNeeded().catch((err) => {
     console.error(LOG_PREFIX, 'Failed to restore auto run timer on startup:', err);
@@ -16172,8 +15864,8 @@ chrome.runtime.onStartup.addListener(() => {
 });
 
 chrome.runtime.onInstalled.addListener(() => {
-  migrateLegacyAccountContributionState().catch((err) => {
-    console.error(LOG_PREFIX, 'Failed to migrate legacy account contribution state on install/update:', err);
+  removeLegacyAccountContributionState().catch((err) => {
+    console.error(LOG_PREFIX, 'Failed to remove legacy account contribution state on install/update:', err);
   });
   restoreAutoRunTimerIfNeeded().catch((err) => {
     console.error(LOG_PREFIX, 'Failed to restore auto run timer on install/update:', err);
@@ -16191,8 +15883,8 @@ chrome.runtime.onInstalled.addListener(() => {
   });
 });
 
-migrateLegacyAccountContributionState().catch((err) => {
-  console.error(LOG_PREFIX, 'Failed to migrate legacy account contribution state:', err);
+removeLegacyAccountContributionState().catch((err) => {
+  console.error(LOG_PREFIX, 'Failed to remove legacy account contribution state:', err);
 });
 restoreAutoRunTimerIfNeeded().catch((err) => {
   console.error(LOG_PREFIX, 'Failed to restore auto run timer:', err);

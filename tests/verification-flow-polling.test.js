@@ -1568,8 +1568,8 @@ test('verification flow notifies onResendRequestedAt when resend is triggered', 
   );
 });
 
-test('verification flow uses resilient openai-auth transport when submitting verification code', async () => {
-  const resilientCalls = [];
+test('verification flow uses single-shot openai-auth transport when submitting verification code', async () => {
+  const directCalls = [];
 
   const helpers = api.createVerificationFlowHelpers({
     addLog: async () => {},
@@ -1593,12 +1593,12 @@ test('verification flow uses resilient openai-auth transport when submitting ver
     pollCloudflareTempEmailVerificationCode: async () => ({}),
     pollHotmailVerificationCode: async () => ({}),
     pollLuckmailVerificationCode: async () => ({}),
-    sendToContentScript: async () => {
-      throw new Error('should not use non-resilient channel');
-    },
-    sendToContentScriptResilient: async (_source, message, options) => {
-      resilientCalls.push({ message, options });
+    sendToContentScript: async (_source, message, options) => {
+      directCalls.push({ message, options });
       return { success: true };
+    },
+    sendToContentScriptResilient: async () => {
+      throw new Error('should not use resilient channel');
     },
     sendToMailContentScriptResilient: async () => ({}),
     setState: async () => {},
@@ -1611,10 +1611,10 @@ test('verification flow uses resilient openai-auth transport when submitting ver
   const result = await helpers.submitVerificationCode(4, '654321');
 
   assert.deepStrictEqual(result, { success: true });
-  assert.equal(resilientCalls.length, 1);
-  assert.equal(resilientCalls[0].message.type, 'FILL_CODE');
-  assert.equal(resilientCalls[0].message.payload.code, '654321');
-  assert.ok(resilientCalls[0].options.timeoutMs >= 30000);
+  assert.equal(directCalls.length, 1);
+  assert.equal(directCalls[0].message.type, 'FILL_CODE');
+  assert.equal(directCalls[0].message.payload.code, '654321');
+  assert.ok(directCalls[0].options.responseTimeoutMs >= 30000);
 });
 
 test('verification flow does not replay step 8 code submit after transient auth-page transport failure', async () => {
@@ -1865,7 +1865,7 @@ test('verification flow requests a new code immediately after Cloudflare Temp Em
 });
 
 test('verification flow forwards optional signup profile payload when submitting signup verification code', async () => {
-  const resilientCalls = [];
+  const directCalls = [];
 
   const helpers = api.createVerificationFlowHelpers({
     addLog: async () => {},
@@ -1889,12 +1889,12 @@ test('verification flow forwards optional signup profile payload when submitting
     pollCloudflareTempEmailVerificationCode: async () => ({}),
     pollHotmailVerificationCode: async () => ({}),
     pollLuckmailVerificationCode: async () => ({}),
-    sendToContentScript: async () => {
-      throw new Error('should not use non-resilient channel');
-    },
-    sendToContentScriptResilient: async (_source, message) => {
-      resilientCalls.push(message);
+    sendToContentScript: async (_source, message) => {
+      directCalls.push(message);
       return { success: true, skipProfileStep: true };
+    },
+    sendToContentScriptResilient: async () => {
+      throw new Error('should not use resilient channel');
     },
     sendToMailContentScriptResilient: async () => ({}),
     setState: async () => {},
@@ -1915,7 +1915,7 @@ test('verification flow forwards optional signup profile payload when submitting
   });
 
   assert.deepStrictEqual(result, { success: true, skipProfileStep: true });
-  assert.deepStrictEqual(resilientCalls[0].payload.signupProfile, {
+  assert.deepStrictEqual(directCalls[0].payload.signupProfile, {
     firstName: 'Ada',
     lastName: 'Lovelace',
     year: 2003,
@@ -1926,7 +1926,7 @@ test('verification flow forwards optional signup profile payload when submitting
 
 test('verification flow keeps combined signup profile skip reason when completing signup verification', async () => {
   const completed = [];
-  const resilientCalls = [];
+  const directCalls = [];
 
   const helpers = api.createVerificationFlowHelpers({
     addLog: async () => {},
@@ -1952,16 +1952,16 @@ test('verification flow keeps combined signup profile skip reason when completin
     pollCloudflareTempEmailVerificationCode: async () => ({}),
     pollHotmailVerificationCode: async () => ({}),
     pollLuckmailVerificationCode: async () => ({}),
-    sendToContentScript: async () => {
-      throw new Error('should not use non-resilient channel');
-    },
-    sendToContentScriptResilient: async (_source, message) => {
-      resilientCalls.push(message);
+    sendToContentScript: async (_source, message) => {
+      directCalls.push(message);
       return {
         success: true,
         skipProfileStep: true,
         skipProfileStepReason: 'combined_verification_profile',
       };
+    },
+    sendToContentScriptResilient: async () => {
+      throw new Error('should not use resilient channel');
     },
     sendToMailContentScriptResilient: async () => ({
       code: '654321',
@@ -1989,7 +1989,7 @@ test('verification flow keeps combined signup profile skip reason when completin
     }
   );
 
-  assert.equal(resilientCalls[0].payload.signupProfile.firstName, 'Ada');
+  assert.equal(directCalls[0].payload.signupProfile.firstName, 'Ada');
   assert.deepStrictEqual(completed, [
     {
       nodeId: 'fetch-signup-code',
@@ -2032,14 +2032,14 @@ test('verification flow forwards registration wait skip when completing signup v
     pollCloudflareTempEmailVerificationCode: async () => ({}),
     pollHotmailVerificationCode: async () => ({}),
     pollLuckmailVerificationCode: async () => ({}),
-    sendToContentScript: async () => {
-      throw new Error('should not use non-resilient channel');
-    },
-    sendToContentScriptResilient: async () => ({
+    sendToContentScript: async () => ({
       success: true,
       skipProfileStep: true,
       skipRegistrationWaitStep: true,
     }),
+    sendToContentScriptResilient: async () => {
+      throw new Error('should not use resilient channel');
+    },
     sendToMailContentScriptResilient: async () => ({
       code: '654321',
       emailTimestamp: 123,
@@ -2100,10 +2100,10 @@ test('verification flow treats retryable submit transport failure as success whe
     pollHotmailVerificationCode: async () => ({}),
     pollLuckmailVerificationCode: async () => ({}),
     sendToContentScript: async () => {
-      throw new Error('should not use non-resilient channel');
+      throw new Error('The page keeping the extension port is moved into back/forward cache, so the message channel is closed.');
     },
     sendToContentScriptResilient: async () => {
-      throw new Error('The page keeping the extension port is moved into back/forward cache, so the message channel is closed.');
+      throw new Error('should not use resilient channel');
     },
     sendToMailContentScriptResilient: async () => ({}),
     setState: async () => {},
@@ -2118,9 +2118,90 @@ test('verification flow treats retryable submit transport failure as success whe
   assert.equal(result.success, true);
   assert.equal(result.skipProfileStep, true);
   assert.equal(result.skipRegistrationWaitStep, true);
-  assert.equal(result.assumed, true);
+  assert.equal(result.assumed, undefined);
   assert.equal(result.transportRecovered, true);
   assert.equal(logs.some(({ message }) => /验证码提交后页面已切换到ChatGPT 已登录首页/.test(message)), true);
+});
+
+test('verification flow throws account_deactivated when submit transport breaks and the error page is visible', async () => {
+  let executeScriptOptions = null;
+  const helpers = createVerificationFlowTestHelpers({
+    chrome: {
+      tabs: {
+        update: async () => {},
+        get: async () => ({ url: 'https://auth.openai.com/email-verification' }),
+      },
+      scripting: {
+        executeScript: async (options) => {
+          executeScriptOptions = options;
+          return [
+            { result: { accountDeactivatedBlocked: false, userAlreadyExistsBlocked: false } },
+            { result: { accountDeactivatedBlocked: true, userAlreadyExistsBlocked: false } },
+          ];
+        },
+      },
+    },
+    isRetryableContentScriptTransportError: (error) => /message channel is closed/i.test(String(error?.message || error || '')),
+    sendToContentScript: async () => {
+      throw new Error('The page keeping the extension port is moved into back/forward cache, so the message channel is closed.');
+    },
+    sendToContentScriptResilient: async () => {
+      throw new Error('should not use resilient channel');
+    },
+  });
+
+  await assert.rejects(
+    () => helpers.submitVerificationCode(4, '654321'),
+    /SIGNUP_ACCOUNT_DEACTIVATED::/
+  );
+  assert.equal(executeScriptOptions?.target?.allFrames, true);
+});
+
+test('verification flow reads account_deactivated from content-script state before DOM fallback', async () => {
+  const messageTypes = [];
+  let executeScriptCalls = 0;
+
+  const helpers = createVerificationFlowTestHelpers({
+    chrome: {
+      tabs: {
+        update: async () => {},
+        get: async () => ({ url: 'https://auth.openai.com/email-verification' }),
+      },
+      scripting: {
+        executeScript: async () => {
+          executeScriptCalls += 1;
+          throw new Error('DOM fallback should not be needed');
+        },
+      },
+    },
+    isRetryableContentScriptTransportError: (error) => /message channel is closed/i.test(String(error?.message || error || '')),
+    sendToContentScript: async (_source, message) => {
+      messageTypes.push(message.type);
+      if (message.type === 'FILL_CODE') {
+        throw new Error('The page keeping the extension port is moved into back/forward cache, so the message channel is closed.');
+      }
+      if (message.type === 'GET_SIGNUP_VERIFICATION_STATE') {
+        return {
+          ok: true,
+          state: 'unknown',
+          url: 'https://auth.openai.com/email-verification',
+          accountDeactivatedBlocked: true,
+          userAlreadyExistsBlocked: false,
+        };
+      }
+      throw new Error(`unexpected message type: ${message.type}`);
+    },
+    sendToContentScriptResilient: async () => {
+      throw new Error('should not use resilient channel');
+    },
+  });
+
+  await assert.rejects(
+    () => helpers.submitVerificationCode(4, '654321'),
+    /SIGNUP_ACCOUNT_DEACTIVATED::/
+  );
+  assert.deepStrictEqual(messageTypes, ['FILL_CODE', 'GET_SIGNUP_VERIFICATION_STATE']);
+  assert.equal(executeScriptCalls, 0);
 });
 
 test('verification flow waits for logged-in home DOM signal before skipping registration wait', async () => {
@@ -2160,10 +2241,10 @@ test('verification flow waits for logged-in home DOM signal before skipping regi
     pollHotmailVerificationCode: async () => ({}),
     pollLuckmailVerificationCode: async () => ({}),
     sendToContentScript: async () => {
-      throw new Error('should not use non-resilient channel');
+      throw new Error('The page keeping the extension port is moved into back/forward cache, so the message channel is closed.');
     },
     sendToContentScriptResilient: async () => {
-      throw new Error('The page keeping the extension port is moved into back/forward cache, so the message channel is closed.');
+      throw new Error('should not use resilient channel');
     },
     sendToMailContentScriptResilient: async () => ({}),
     setState: async () => {},
@@ -2210,10 +2291,10 @@ test('verification flow keeps registration wait when fallback reaches registrati
     pollHotmailVerificationCode: async () => ({}),
     pollLuckmailVerificationCode: async () => ({}),
     sendToContentScript: async () => {
-      throw new Error('should not use non-resilient channel');
+      throw new Error('The page keeping the extension port is moved into back/forward cache, so the message channel is closed.');
     },
     sendToContentScriptResilient: async () => {
-      throw new Error('The page keeping the extension port is moved into back/forward cache, so the message channel is closed.');
+      throw new Error('should not use resilient channel');
     },
     sendToMailContentScriptResilient: async () => ({}),
     setState: async () => {},
@@ -2229,7 +2310,7 @@ test('verification flow keeps registration wait when fallback reaches registrati
   assert.equal(result.skipProfileStep, true);
   assert.equal(result.skipProfileStepReason, 'registration_success_page');
   assert.equal(result.skipRegistrationWaitStep, false);
-  assert.equal(result.assumed, true);
+  assert.equal(result.assumed, undefined);
 });
 
 test('verification flow avoids resend storms when iCloud polling keeps hitting transport errors', async () => {

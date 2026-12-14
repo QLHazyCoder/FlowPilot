@@ -26,6 +26,7 @@ if (document.documentElement.getAttribute(OPENAI_AUTH_LISTENER_SENTINEL) !== '1'
       || message.type === 'STEP8_GET_STATE'
       || message.type === 'STEP8_TRIGGER_CONTINUE'
       || message.type === 'GET_LOGIN_AUTH_STATE'
+      || message.type === 'GET_SIGNUP_VERIFICATION_STATE'
       || message.type === 'SUBMIT_ADD_EMAIL'
       || message.type === 'GET_STEP5_SUBMIT_STATE'
       || message.type === 'PREPARE_SIGNUP_VERIFICATION'
@@ -130,6 +131,8 @@ async function handleCommand(message) {
       return await fillVerificationCode(message.step, message.payload);
     case 'GET_LOGIN_AUTH_STATE':
       return serializeLoginAuthState(inspectLoginAuthState());
+    case 'GET_SIGNUP_VERIFICATION_STATE':
+      return serializeSignupVerificationState(inspectSignupVerificationState());
     case 'SUBMIT_ADD_EMAIL':
       return await submitAddEmailAndContinue(message.payload);
     case 'GET_STEP5_SUBMIT_STATE':
@@ -2834,6 +2837,7 @@ const AUTH_ROUTE_ERROR_PATTERN = /405\s+method\s+not\s+allowed|route\s+error.*40
 const STEP4_405_RECOVERY_ERROR_PREFIX = 'STEP4_405_RECOVERY_LIMIT::';
 const STEP4_405_RECOVERY_LIMIT = 3;
 const SIGNUP_USER_ALREADY_EXISTS_ERROR_PREFIX = 'SIGNUP_USER_ALREADY_EXISTS::';
+const SIGNUP_ACCOUNT_DEACTIVATED_ERROR_PREFIX = 'SIGNUP_ACCOUNT_DEACTIVATED::';
 const SIGNUP_PHONE_PASSWORD_MISMATCH_ERROR_PREFIX = 'SIGNUP_PHONE_PASSWORD_MISMATCH::';
 const AUTH_MAX_CHECK_ATTEMPTS_ERROR_PREFIX = 'AUTH_MAX_CHECK_ATTEMPTS::';
 const STEP8_EMAIL_IN_USE_ERROR_PREFIX = 'STEP8_EMAIL_IN_USE::';
@@ -2841,6 +2845,7 @@ const SIGNUP_EMAIL_EXISTS_PATTERN = /与此电子邮件地址相关联的帐户�
 const SIGNUP_PHONE_PASSWORD_MISMATCH_PATTERN = /incorrect\s+phone\s+number\s+or\s+password|phone\s+number\s+or\s+password|電話番号またはパスワード|電話番号.*アカウントは(?:既に|すでに)存在|与此(?:电话|手机)号码相关联的帐户已存在|account\s+associated\s+with\s+this\s+phone\s+number\s+already\s+exists/i;
 
 const authPageRecovery = self.MultiPageAuthPageRecovery?.createAuthPageRecovery?.({
+  createSignupAccountDeactivatedError,
   detailPattern: AUTH_TIMEOUT_ERROR_DETAIL_PATTERN,
   getActionText,
   getPageTextSnapshot,
@@ -2892,6 +2897,12 @@ function getVerificationErrorText() {
 function createSignupUserAlreadyExistsError() {
   return new Error(
     `${SIGNUP_USER_ALREADY_EXISTS_ERROR_PREFIX}步骤 4：检测到 user_already_exists，说明当前用户已存在，当前轮将直接停止。`
+  );
+}
+
+function createSignupAccountDeactivatedError() {
+  return new Error(
+    `${SIGNUP_ACCOUNT_DEACTIVATED_ERROR_PREFIX}步骤 4：检测到 account_deactivated，当前邮箱对应账号已被删除或停用，本轮将直接终止并切换下一个邮箱。`
   );
 }
 
@@ -3827,12 +3838,13 @@ function getAuthTimeoutErrorPageState(options = {}) {
     return null;
   }
 
+  const text = getPageTextSnapshot();
+  const accountDeactivatedBlocked = /account_deactivated/i.test(text);
   const retryButton = getAuthRetryButton({ allowDisabled: true });
-  if (!retryButton) {
+  if (!retryButton && !accountDeactivatedBlocked) {
     return null;
   }
 
-  const text = getPageTextSnapshot();
   const titleMatched = AUTH_TIMEOUT_ERROR_TITLE_PATTERN.test(text)
     || AUTH_TIMEOUT_ERROR_TITLE_PATTERN.test(document.title || '');
   const detailMatched = AUTH_TIMEOUT_ERROR_DETAIL_PATTERN.test(text);
@@ -3842,7 +3854,7 @@ function getAuthTimeoutErrorPageState(options = {}) {
   const emailInUseBlocked = /email_in_use/i.test(text);
   const userAlreadyExistsBlocked = /user_already_exists/i.test(text);
 
-  if (!titleMatched && !detailMatched && !routeErrorMatched && !fetchFailedMatched && !maxCheckAttemptsBlocked && !emailInUseBlocked && !userAlreadyExistsBlocked) {
+  if (!titleMatched && !detailMatched && !routeErrorMatched && !fetchFailedMatched && !maxCheckAttemptsBlocked && !emailInUseBlocked && !userAlreadyExistsBlocked && !accountDeactivatedBlocked) {
     return null;
   }
 
@@ -3858,6 +3870,7 @@ function getAuthTimeoutErrorPageState(options = {}) {
     maxCheckAttemptsBlocked,
     emailInUseBlocked,
     userAlreadyExistsBlocked,
+    ...(accountDeactivatedBlocked ? { accountDeactivatedBlocked: true } : {}),
   };
 }
 
@@ -3944,6 +3957,9 @@ async function recoverCurrentAuthRetryPage(payload = {}) {
     if (retryState.maxCheckAttemptsBlocked) {
       throw new Error('CF_SECURITY_BLOCKED::您已触发Cloudflare 安全防护系统，已完全停止流程，请不要短时间内多次进行重新发送验证码，连续刷新、反复点击重试会加重风控；请先关闭页面等待 15-30 分钟，让系统的临时限制自动解除。或者更换浏览器');
     }
+    if (step === 4 && retryState.accountDeactivatedBlocked) {
+      throw createSignupAccountDeactivatedError();
+    }
     if (retryState.userAlreadyExistsBlocked) {
       throw createSignupUserAlreadyExistsError();
     }
@@ -3988,6 +4004,9 @@ async function recoverCurrentAuthRetryPage(payload = {}) {
   }
   if (finalRetryState.maxCheckAttemptsBlocked) {
     throw new Error('CF_SECURITY_BLOCKED::您已触发Cloudflare 安全防护系统，已完全停止流程，请不要短时间内多次进行重新发送验证码，连续刷新、反复点击重试会加重风控；请先关闭页面等待 15-30 分钟，让系统的临时限制自动解除。或者更换浏览器');
+  }
+  if (step === 4 && finalRetryState.accountDeactivatedBlocked) {
+    throw createSignupAccountDeactivatedError();
   }
   if (finalRetryState.userAlreadyExistsBlocked) {
     throw createSignupUserAlreadyExistsError();
@@ -5068,7 +5087,39 @@ function isSignupEmailAlreadyExistsPage() {
   return isSignupPasswordPage() && SIGNUP_EMAIL_EXISTS_PATTERN.test(getPageTextSnapshot());
 }
 
+function serializeSignupVerificationState(snapshot) {
+  const pageText = typeof getPageTextSnapshot === 'function' ? getPageTextSnapshot() : '';
+  return {
+    state: snapshot?.state || 'unknown',
+    url: snapshot?.url || location.href,
+    path: snapshot?.path || location.pathname || '',
+    skipProfileStep: Boolean(snapshot?.skipProfileStep),
+    skipRegistrationWaitStep: Boolean(snapshot?.skipRegistrationWaitStep),
+    skipProfileStepReason: String(snapshot?.skipProfileStepReason || ''),
+    accountDeactivatedBlocked: Boolean(snapshot?.accountDeactivatedBlocked) || /account_deactivated/i.test(pageText),
+    userAlreadyExistsBlocked: Boolean(snapshot?.userAlreadyExistsBlocked) || /user_already_exists/i.test(pageText),
+    emailInUseBlocked: Boolean(snapshot?.emailInUseBlocked) || /email_in_use/i.test(pageText),
+    maxCheckAttemptsBlocked: Boolean(snapshot?.maxCheckAttemptsBlocked) || /max_check_attempts/i.test(pageText),
+  };
+}
+
 function inspectSignupVerificationState() {
+  const pageText = typeof getPageTextSnapshot === 'function' ? getPageTextSnapshot() : '';
+  if (/account_deactivated/i.test(pageText)) {
+    return {
+      state: 'error',
+      accountDeactivatedBlocked: true,
+      url: location.href,
+    };
+  }
+  if (/user_already_exists/i.test(pageText)) {
+    return {
+      state: 'error',
+      userAlreadyExistsBlocked: true,
+      url: location.href,
+    };
+  }
+
   const postVerificationState = getStep4PostVerificationState();
   if (postVerificationState?.state === 'step5') {
     return { state: 'step5' };
@@ -5105,6 +5156,7 @@ function inspectSignupVerificationState() {
       state: 'error',
       retryButton: timeoutPage?.retryButton || null,
       userAlreadyExistsBlocked: Boolean(timeoutPage?.userAlreadyExistsBlocked),
+      ...(timeoutPage?.accountDeactivatedBlocked ? { accountDeactivatedBlocked: true } : {}),
     };
   }
 
@@ -5306,6 +5358,9 @@ async function prepareSignupVerificationFlow(payload = {}, timeout = 30000) {
     }
 
     if (snapshot.state === 'error') {
+      if (snapshot.accountDeactivatedBlocked) {
+        throw createSignupAccountDeactivatedError();
+      }
       if (snapshot.userAlreadyExistsBlocked) {
         throw createSignupUserAlreadyExistsError();
       }
@@ -5363,17 +5418,96 @@ async function prepareSignupVerificationFlow(payload = {}, timeout = 30000) {
 
 
 async function waitForVerificationSubmitOutcome(step, timeout, options = {}) {
-  const resolvedTimeout = timeout ?? (step === 8 ? 30000 : 12000);
+  const resolvedTimeout = timeout ?? 30000;
   const purpose = options?.purpose || '';
   const start = Date.now();
   let recoveryCount = 0;
   const maxRecoveryCount = 2;
 
+  function throwPageTextTerminalError() {
+    if (step !== 4) {
+      return;
+    }
+    const pageText = typeof getPageTextSnapshot === 'function' ? getPageTextSnapshot() : '';
+    if (/account_deactivated/i.test(pageText)) {
+      throw typeof createSignupAccountDeactivatedError === 'function'
+        ? createSignupAccountDeactivatedError()
+        : new Error('SIGNUP_ACCOUNT_DEACTIVATED::步骤 4：检测到 account_deactivated，当前邮箱对应账号已被删除或停用。');
+    }
+    if (/user_already_exists/i.test(pageText)) {
+      throw typeof createSignupUserAlreadyExistsError === 'function'
+        ? createSignupUserAlreadyExistsError()
+        : new Error('SIGNUP_USER_ALREADY_EXISTS::步骤 4：检测到 user_already_exists，说明当前用户已存在。');
+    }
+  }
+
+  function getStep4SuccessOutcome(snapshot) {
+    if (!snapshot || typeof snapshot !== 'object') return null;
+    switch (snapshot.state) {
+      case 'step5':
+        return { success: true };
+      case 'logged_in_home':
+        return {
+          success: true,
+          skipProfileStep: true,
+          skipRegistrationWaitStep: true,
+          url: snapshot.url || location.href,
+        };
+      case 'registration_success_page':
+        return {
+          success: true,
+          skipProfileStep: true,
+          skipProfileStepReason: 'registration_success_page',
+          url: snapshot.url || location.href,
+        };
+      case 'oauth_consent_page':
+        return {
+          success: true,
+          url: snapshot.url || location.href,
+        };
+      default:
+        return null;
+    }
+  }
+
+  function throwStep4TerminalError(snapshot) {
+    if (!snapshot || typeof snapshot !== 'object') return;
+    if (snapshot.state === 'error') {
+      if (snapshot.accountDeactivatedBlocked) {
+        throw createSignupAccountDeactivatedError();
+      }
+      if (snapshot.userAlreadyExistsBlocked) {
+        throw createSignupUserAlreadyExistsError();
+      }
+    }
+    if (snapshot.state === 'email_exists') {
+      throw createSignupUserAlreadyExistsError();
+    }
+  }
+
   while (Date.now() - start < resolvedTimeout) {
     throwIfStopped();
+    throwPageTextTerminalError();
+
+    const snapshot = step === 4 ? inspectSignupVerificationState() : null;
+    if (step === 4) {
+      throwStep4TerminalError(snapshot);
+      const successOutcome = getStep4SuccessOutcome(snapshot);
+      if (successOutcome) {
+        return successOutcome;
+      }
+      const postVerificationState = getStep4PostVerificationState({ ignoreVerificationVisibility: true });
+      const postVerificationOutcome = getStep4SuccessOutcome(postVerificationState);
+      if (postVerificationOutcome) {
+        return postVerificationOutcome;
+      }
+    }
 
     const retryFlow = step === 4 ? 'signup' : 'login';
     const retryState = getCurrentAuthRetryPageState(retryFlow);
+    if (step === 4 && retryState?.accountDeactivatedBlocked) {
+      throw createSignupAccountDeactivatedError();
+    }
     if (retryState?.userAlreadyExistsBlocked) {
       throw createSignupUserAlreadyExistsError();
     }
@@ -5398,35 +5532,13 @@ async function waitForVerificationSubmitOutcome(step, timeout, options = {}) {
       continue;
     }
 
-    if (step === 4) {
-      const postVerificationState = getStep4PostVerificationState({ ignoreVerificationVisibility: true });
-      if (postVerificationState?.state === 'logged_in_home') {
-        return {
-          success: true,
-          skipProfileStep: true,
-          skipRegistrationWaitStep: true,
-          url: postVerificationState.url || location.href,
-        };
-      }
-      if (postVerificationState?.state === 'registration_success_page') {
-        return {
-          success: true,
-          skipProfileStep: true,
-          skipProfileStepReason: 'registration_success_page',
-          url: postVerificationState.url || location.href,
-        };
-      }
-      if (postVerificationState?.state === 'step5') {
-        return { success: true };
-      }
-      if (purpose === 'signup' && isEmailVerificationPage()) {
-        return {
-          success: true,
-          emailVerificationRequired: true,
-          emailVerificationPage: true,
-          url: location.href,
-        };
-      }
+    if (step === 4 && purpose === 'signup' && isEmailVerificationPage()) {
+      return {
+        success: true,
+        emailVerificationRequired: true,
+        emailVerificationPage: true,
+        url: location.href,
+      };
     }
 
     const errorText = getVerificationErrorText();
@@ -5446,30 +5558,17 @@ async function waitForVerificationSubmitOutcome(step, timeout, options = {}) {
   }
 
   if (step === 4) {
-    const signupRetryState = getCurrentAuthRetryPageState('signup');
-    if (signupRetryState?.userAlreadyExistsBlocked) {
-      throw createSignupUserAlreadyExistsError();
+    throwPageTextTerminalError();
+    const snapshot = inspectSignupVerificationState();
+    throwStep4TerminalError(snapshot);
+    const successOutcome = getStep4SuccessOutcome(snapshot);
+    if (successOutcome) {
+      return successOutcome;
     }
-
     const postVerificationState = getStep4PostVerificationState({ ignoreVerificationVisibility: true });
-    if (postVerificationState?.state === 'logged_in_home') {
-      return {
-        success: true,
-        skipProfileStep: true,
-        skipRegistrationWaitStep: true,
-        url: postVerificationState.url || location.href,
-      };
-    }
-    if (postVerificationState?.state === 'registration_success_page') {
-      return {
-        success: true,
-        skipProfileStep: true,
-        skipProfileStepReason: 'registration_success_page',
-        url: postVerificationState.url || location.href,
-      };
-    }
-    if (postVerificationState?.state === 'step5') {
-      return { success: true };
+    const postVerificationOutcome = getStep4SuccessOutcome(postVerificationState);
+    if (postVerificationOutcome) {
+      return postVerificationOutcome;
     }
     if (purpose === 'signup' && isEmailVerificationPage()) {
       return {
@@ -5486,6 +5585,12 @@ async function waitForVerificationSubmitOutcome(step, timeout, options = {}) {
       invalidCode: true,
       errorText: getVerificationErrorText() || '提交后仍停留在验证码页面，准备重新发送验证码。',
     };
+  }
+
+  if (step === 4) {
+    throw new Error(
+      `STEP4_POST_SUBMIT_UNKNOWN_STATE::步骤 4：验证码提交后停留在未识别的认证页，已停止按成功推定。URL: ${location.href}`
+    );
   }
 
   return { success: true, assumed: true };

@@ -33,9 +33,11 @@
       isPlusCheckoutNonFreeTrialFailure,
       isRestartCurrentAttemptError,
       isStep4Route405RecoveryLimitFailure,
+      isSignupAccountDeactivatedFailure,
       isSignupUserAlreadyExistsFailure,
       isStopError,
       launchAutoRunTimerPlan,
+      markCurrentCustomEmailPoolEntryUsed,
       normalizeAutoRunFallbackThreadIntervalMinutes,
       persistAutoRunTimerPlan,
       resetState,
@@ -440,6 +442,25 @@
       return isCustomProvider && hasEmailPoolEntries;
     }
 
+    async function markCurrentCustomEmailPoolEmailUsedForTerminalSignupError(state, targetRun, totalRuns, reason) {
+      if (typeof markCurrentCustomEmailPoolEntryUsed !== 'function') {
+        return false;
+      }
+      try {
+        const result = await markCurrentCustomEmailPoolEntryUsed(state, {
+          logPrefix: `第 ${targetRun}/${totalRuns} 轮检测到 ${reason}，自定义邮箱池`,
+          level: 'warn',
+        });
+        return Boolean(result?.updated);
+      } catch (error) {
+        await addLog(
+          `第 ${targetRun}/${totalRuns} 轮检测到 ${reason} 后标记自定义邮箱池失败：${getErrorMessage(error)}`,
+          'warn'
+        );
+        return false;
+      }
+    }
+
     function isPhoneNumberSupplyExhaustedFailure(error) {
       const text = String(
         typeof getErrorMessage === 'function'
@@ -835,8 +856,9 @@
               && (isAddPhoneAuthFailure(err) || isAddPhoneAuthUrl(reason));
             const blockedByPlusNonFreeTrial = typeof isPlusCheckoutNonFreeTrialFailure === 'function'
               && isPlusCheckoutNonFreeTrialFailure(err);
+            const blockedBySignupAccountDeactivated = typeof isSignupAccountDeactivatedFailure === 'function'
+              && isSignupAccountDeactivatedFailure(err);
             const blockedBySignupUserAlreadyExists = typeof isSignupUserAlreadyExistsFailure === 'function'
-              && !keepSameEmailUntilAddPhone
               && isSignupUserAlreadyExistsFailure(err);
             const blockedByStep4Route405 = typeof isStep4Route405RecoveryLimitFailure === 'function'
               && isStep4Route405RecoveryLimitFailure(err);
@@ -847,6 +869,7 @@
             const canRetry = !blockedByAddPhone
               && !blockedByPhoneNoSupply
               && !blockedByPlusNonFreeTrial
+              && !blockedBySignupAccountDeactivated
               && !blockedBySignupUserAlreadyExists
               && !blockedByStep4Route405
               && !blockedByKiroProxy
@@ -963,7 +986,42 @@
               break;
             }
 
+            if (blockedBySignupAccountDeactivated) {
+              await markCurrentCustomEmailPoolEmailUsedForTerminalSignupError(
+                errorState,
+                targetRun,
+                totalRuns,
+                'account_deactivated'
+              );
+              roundSummary.status = 'failed';
+              roundSummary.finalFailureReason = reason;
+              await setState({
+                autoRunRoundSummaries: serializeAutoRunRoundSummaries(totalRuns, roundSummaries),
+              });
+              await appendRoundRecord('failed', reason, err);
+              cancelPendingCommands('当前轮因 account_deactivated 已终止。');
+              await broadcastStopToContentScripts();
+              await addLog(
+                `第 ${targetRun}/${totalRuns} 轮检测到 account_deactivated/账号已停用，本轮将直接失败并跳过剩余重试。`,
+                'warn'
+              );
+              await addLog(
+                targetRun < totalRuns
+                  ? `第 ${targetRun}/${totalRuns} 轮因 account_deactivated 提前结束，自动流程将继续下一轮。`
+                  : `第 ${targetRun}/${totalRuns} 轮因 account_deactivated 提前结束，已无后续轮次，本次自动运行结束。`,
+                'warn'
+              );
+              forceFreshTabsNextRun = true;
+              break;
+            }
+
             if (blockedBySignupUserAlreadyExists) {
+              await markCurrentCustomEmailPoolEmailUsedForTerminalSignupError(
+                errorState,
+                targetRun,
+                totalRuns,
+                'user_already_exists'
+              );
               roundSummary.status = 'failed';
               roundSummary.finalFailureReason = reason;
               await setState({
